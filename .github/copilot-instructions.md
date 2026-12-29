@@ -156,3 +156,12 @@ Commits pequeños, en español, con mensaje que explique qué cambia y por qué.
 Nunca subir archivos .env, claves ni datos reales.
 No reescribir el historial ni hacer cambios masivos sin avisarme.
 No inventes APIs o funciones: si no estás seguro de que existen, dímelo.
+
+## Frontend (React + Vite, JavaScript)
+
+- Interfaz solo en español, móvil primero y accesible (etiquetas en formularios, foco gestionado, contraste, teclado).
+- La URL base de la API viene de `VITE_API_URL`. Todas las variables `VITE_*` son públicas: nunca pongas secretos en el frontend.
+- El código de gestión, el token de reserva, el email y el teléfono viven solo en memoria. Nada de localStorage, sessionStorage, cookies, parámetros de URL ni `console.log`.
+- El código de gestión llega en el fragmento `#` de la URL: léelo y bórralo de la barra con `history.replaceState`.
+- Mensajes de error genéricos; no muestres detalles del servidor. Sin `dangerouslySetInnerHTML`.
+- La validación en el cliente es solo una ayuda: la autoridad es el backend.
