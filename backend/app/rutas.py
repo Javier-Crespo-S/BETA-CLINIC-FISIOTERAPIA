@@ -4,16 +4,34 @@ from sqlalchemy import select, text
 from sqlalchemy.exc import SQLAlchemyError
 from werkzeug.exceptions import BadRequest
 
-from .esquemas import CodigoGestion, ParametrosHuecos
+from .esquemas import (
+    CodigoGestion,
+    ConfirmacionVerificacion,
+    ParametrosHuecos,
+    ReservaPublica,
+    SolicitudVerificacion,
+)
 from .extensiones import db, limitador
 from .models import Profesional, TipoSesion
+from .services.correo import ErrorEnvioCorreo
 from .services.disponibilidad import obtener_huecos_libres
 from .services.reservas import (
     CitaNoCancelable,
     CitaNoEncontrada,
+    DatosPacienteInvalidos,
     ErrorReserva,
+    HuecoNoDisponible,
+    SeguimientoRequiereValoracion,
     cancelar_cita_por_codigo,
     consultar_cita_por_codigo,
+)
+from .services.verificaciones import (
+    ServicioVerificacionNoDisponible,
+    TokenReservaNoValido,
+    VerificacionNoValida,
+    confirmar_verificacion,
+    reservar_con_token,
+    solicitar_verificacion,
 )
 
 
@@ -57,6 +75,30 @@ def _respuesta_cita_no_encontrada():
     )
 
 
+def _respuesta_verificacion_no_valida():
+    return _respuesta_error(
+        400,
+        "verificacion_no_valida",
+        "No se pudo verificar el correo.",
+    )
+
+
+def _respuesta_token_reserva_no_valido():
+    return _respuesta_error(
+        400,
+        "token_reserva_no_valido",
+        "No se pudo validar la reserva.",
+    )
+
+
+def _respuesta_servicio_correo_no_disponible():
+    return _respuesta_error(
+        503,
+        "servicio_no_disponible",
+        "No se pudo completar la petición.",
+    )
+
+
 def _respuesta_entrada_invalida(error: _EntradaInvalida, codigo_gestion=False):
     if codigo_gestion and error.errores is not None and not any(
         detalle["type"] == "extra_forbidden" for detalle in error.errores
@@ -77,6 +119,116 @@ def _serializar_cita(cita):
         "modalidad": cita.modalidad,
         "estado": cita.estado,
     }
+
+
+@api.post("/verificaciones")
+@limitador.limit(
+    lambda: current_app.config["API_VERIFICACIONES_SOLICITAR_LIMIT"]
+)
+def solicitar_codigo_verificacion():
+    if current_app.config["EMAIL_BACKEND"] == "desactivado":
+        return _respuesta_servicio_correo_no_disponible()
+
+    try:
+        datos = _validar_json(SolicitudVerificacion)
+    except _EntradaInvalida as error:
+        return _respuesta_entrada_invalida(error)
+
+    try:
+        solicitar_verificacion(datos.email)
+    except (ErrorEnvioCorreo, ServicioVerificacionNoDisponible):
+        return _respuesta_servicio_correo_no_disponible()
+
+    return (
+        jsonify(
+            mensaje=(
+                "Si la dirección puede verificarse, recibirás un correo "
+                "con el código."
+            )
+        ),
+        202,
+    )
+
+
+@api.post("/verificaciones/confirmar")
+@limitador.limit(
+    lambda: current_app.config["API_VERIFICACIONES_CONFIRMAR_LIMIT"]
+)
+def confirmar_codigo_verificacion():
+    if current_app.config["EMAIL_BACKEND"] == "desactivado":
+        return _respuesta_servicio_correo_no_disponible()
+
+    try:
+        datos = _validar_json(ConfirmacionVerificacion)
+    except _EntradaInvalida:
+        return _respuesta_verificacion_no_valida()
+
+    try:
+        token_reserva = confirmar_verificacion(datos.email, datos.codigo)
+    except ServicioVerificacionNoDisponible:
+        return _respuesta_servicio_correo_no_disponible()
+    except VerificacionNoValida:
+        return _respuesta_verificacion_no_valida()
+
+    return jsonify(token_reserva=token_reserva)
+
+
+@api.post("/citas")
+@limitador.limit(lambda: current_app.config["API_CITAS_PUBLICA_LIMIT"])
+def reservar_cita_publica():
+    if current_app.config["EMAIL_BACKEND"] == "desactivado":
+        return _respuesta_servicio_correo_no_disponible()
+
+    try:
+        datos = _validar_json(ReservaPublica)
+    except _EntradaInvalida as error:
+        errores_token = error.errores is not None and any(
+            detalle.get("loc", ())[0:1] == ("token_reserva",)
+            for detalle in error.errores
+        )
+        if errores_token or (
+            request.is_json and "email" in (request.get_json(silent=True) or {})
+        ):
+            return _respuesta_token_reserva_no_valido()
+        return _respuesta_entrada_invalida(error)
+
+    try:
+        cita, codigo_gestion = reservar_con_token(
+            token_reserva=datos.token_reserva,
+            nombre=datos.nombre,
+            telefono=datos.telefono,
+            tipo_sesion_id=datos.tipo_sesion_id,
+            profesional_id=datos.profesional_id,
+            inicio=datos.inicio,
+        )
+    except TokenReservaNoValido:
+        return _respuesta_token_reserva_no_valido()
+    except ServicioVerificacionNoDisponible:
+        return _respuesta_servicio_correo_no_disponible()
+    except ErrorEnvioCorreo:
+        return _respuesta_servicio_correo_no_disponible()
+    except SeguimientoRequiereValoracion:
+        return _respuesta_error(
+            400,
+            "seguimiento_requiere_valoracion",
+            "Debes reservar una valoración inicial antes de un seguimiento.",
+        )
+    except (DatosPacienteInvalidos, HuecoNoDisponible):
+        return _respuesta_error(
+            400,
+            "reserva_no_disponible",
+            "No se pudo completar la reserva solicitada.",
+        )
+    except ErrorReserva:
+        return _respuesta_error(
+            500,
+            "error_interno",
+            "No se pudo completar la petición.",
+        )
+
+    respuesta = _serializar_cita(cita)
+    respuesta["codigo_gestion"] = codigo_gestion
+    return jsonify(respuesta), 201
 
 
 @api.get("/profesionales")

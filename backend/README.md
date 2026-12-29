@@ -42,6 +42,15 @@ Edita `.env` en tu equipo para configurar la variable `DATABASE_URL`. El archivo
 Una variable `DATABASE_URL` definida previamente en el entorno tiene prioridad
 sobre la del archivo.
 
+La verificación de email está desactivada por defecto. Para activarla, configura
+`EMAIL_BACKEND` como `consola` (solo con `FLASK_DEBUG=1`, para desarrollo) o
+`memoria` (solo en pruebas), una `EMAIL_VERIFICATION_HMAC_KEY` aleatoria de al
+menos 32 bytes y `FRONTEND_URL` con el origen del frontend. La clave no debe
+guardarse en el repositorio. `memoria` permite inspeccionar los mensajes con
+`mensajes_enviados()` desde `app.services.correo`; no entrega correos reales.
+No se integra ningún proveedor externo. Con `EMAIL_BACKEND=desactivado`, las
+rutas nuevas de verificación y reserva pública responden 503 genérico.
+
 Arranca la aplicación desde la carpeta `backend`:
 
 ```powershell
@@ -91,6 +100,12 @@ y sea distinta de la base de desarrollo configurada por `DATABASE_URL`. Si
 python -m pytest
 ```
 
+Para ejecutar solo las pruebas relacionadas con verificación y reservas:
+
+```powershell
+python -m pytest tests/test_verificaciones.py tests/test_rutas_publicas.py tests/test_reservas.py
+```
+
 La suite aplica las migraciones a la base indicada por `TEST_DATABASE_URL`
 antes de ejecutar los casos. No configures esa variable para apuntar a la base
 de desarrollo.
@@ -117,15 +132,36 @@ La API ofrece estos endpoints de solo lectura y gestión:
 | `GET` | `/api/profesionales` | Profesionales activos: `id`, `nombre` y `especialidad`. |
 | `GET` | `/api/tipos-sesion` | Tipos activos: `id`, `nombre` y `duracion_minutos`. |
 | `GET` | `/api/huecos` | Query: `profesional_id`, `tipo_sesion_id` y `fecha` (`AAAA-MM-DD`). Los inicios y finales se devuelven en ISO 8601 con zona horaria de Madrid. |
+| `POST` | `/api/verificaciones` | JSON: `{"email":"paciente@example.invalid"}`. Responde 202 con un mensaje neutro, sin revelar si ya existe un paciente. |
+| `POST` | `/api/verificaciones/confirmar` | JSON: `{"email":"paciente@example.invalid","codigo":"123456"}`. Devuelve un token de reserva de un solo uso si el código es válido. |
+| `POST` | `/api/citas` | JSON con `token_reserva`, `nombre`, `telefono`, `tipo_sesion_id`, `profesional_id` e `inicio` ISO 8601 con zona horaria. Devuelve los datos públicos de la cita y el código de gestión. |
 | `POST` | `/api/citas/consulta` | JSON: `{"codigo_gestion":"codigo-ficticio"}`. Responde solo `fecha`, `hora`, `tipo`, `modalidad` y `estado`. |
 | `POST` | `/api/citas/cancelacion` | El mismo JSON; cancela según las reglas del servicio y responde esos cinco campos. |
 
-El código de gestión solo se envía en el cuerpo JSON de las dos acciones POST:
-nunca se incluye en rutas ni parámetros de consulta. No se envían ni guardan
-datos de contacto en estos endpoints. Las validaciones rechazan campos
-desconocidos, acotan las entradas y no incluyen valores enviados en los errores.
-Un código mal formado y uno inexistente reciben la misma respuesta. El cuerpo
-máximo permitido es de 16 KiB.
+Los códigos de verificación duran 10 minutos, permiten como máximo cinco
+intentos y se guardan únicamente como HMAC-SHA-256. Una nueva solicitud
+permitida invalida el código anterior; se limita a una solicitud por email cada
+60 segundos. La confirmación emite un token aleatorio de reserva que dura
+15 minutos y solo se conserva como hash. El consumo del token y la creación de
+la cita se realizan en una misma transacción; las reservas simultáneas con el
+mismo token no pueden crear dos citas. La confirmación por correo incluye un
+enlace neutro de la forma `FRONTEND_URL/cita#codigo_gestion`.
+
+En la consulta y cancelación de citas, el código de gestión solo se envía en el
+cuerpo JSON: nunca se incluye en rutas ni parámetros de consulta. Esos dos
+endpoints no reciben ni devuelven datos de contacto. Las validaciones rechazan
+campos desconocidos, acotan las entradas y no incluyen valores enviados en los
+errores. Un código mal formado y uno inexistente reciben la misma respuesta.
+El cuerpo máximo permitido es de 16 KiB.
+
+Los endpoints de verificación y reserva pública validan el cuerpo con campos
+estrictos, rechazan propiedades adicionales y no aceptan un parámetro `ahora`.
+Los códigos inválidos reciben siempre el mismo error genérico; los tokens
+inexistentes, caducados o ya consumidos también comparten una respuesta genérica.
+El cuerpo de la reserva no acepta un email: el paciente se asocia al correo
+verificado ligado al token. El enlace de gestión se devuelve una sola vez en la
+respuesta de creación y se envía también en el email neutro de confirmación,
+sin mencionar el tipo de sesión.
 
 Los errores usan una envoltura uniforme, por ejemplo:
 
@@ -144,6 +180,9 @@ Flask-Limiter aplica por dirección IP los límites configurables por entorno:
 
 - `API_CODIGO_GESTION_LIMIT`: 10 peticiones por minuto, compartidas entre
   consulta y cancelación de citas.
+- `API_VERIFICACIONES_SOLICITAR_LIMIT`: 5 solicitudes de código por minuto e IP.
+- `API_VERIFICACIONES_CONFIRMAR_LIMIT`: 10 confirmaciones por minuto e IP.
+- `API_CITAS_PUBLICA_LIMIT`: 10 reservas públicas por minuto e IP.
 - `API_HUECOS_LIMIT`: 60 por minuto.
 - `API_DEFAULT_LIMIT`: 120 por minuto para el resto de la API.
 
@@ -186,13 +225,15 @@ mantener esa separación con una política de origen limitada.
 
 ## Registro de peticiones
 
-La aplicación no registra cuerpos, códigos de gestión, emails, nombres ni
-teléfonos. Los códigos van en el cuerpo JSON, no en la ruta o query. El log de
-acceso HTTP estándar no incluye el cuerpo, pero puede incluir la ruta y el query
-string; por eso ningún dato personal ni código debe enviarse allí. Los endpoints
-no aceptan esos datos en query. La prueba
-`test_valores_personales_no_aparecen_en_logs_ni_en_respuesta` usa valores
-ficticios para comprobar que la aplicación no los escribe en logs ni los
-devuelve. `hide_parameters=True` evita que SQLAlchemy incluya parámetros en sus
-errores. Configura los logs del proveedor/proxy para omitir query strings y
-cuerpos de petición como defensa adicional.
+La aplicación no registra cuerpos, códigos de gestión, códigos de verificación,
+tokens, emails, nombres ni teléfonos en sus logs. El backend `consola`, exclusivo
+de desarrollo, muestra el mensaje de prueba en la terminal para poder leer el
+código; no debe habilitarse fuera del entorno local. Los códigos van en el
+cuerpo JSON, no en la ruta o query. El log de acceso HTTP estándar no incluye el
+cuerpo, pero puede incluir la ruta y el query string; por eso ningún dato
+personal ni código debe enviarse allí. Los endpoints no aceptan esos datos en
+query. Las pruebas de privacidad usan valores ficticios para comprobar que la
+aplicación no incluye datos personales, códigos ni tokens en logs o errores.
+`hide_parameters=True` evita que SQLAlchemy incluya parámetros en sus errores.
+Configura los logs del proveedor/proxy para omitir query strings y cuerpos de
+petición como defensa adicional.

@@ -53,6 +53,19 @@ def _configuracion_de_pruebas() -> dict:
         "TESTING": True,
         "SQLALCHEMY_DATABASE_URI": url_pruebas,
         "SQLALCHEMY_TRACK_MODIFICATIONS": False,
+        "CORS_ALLOWED_ORIGINS": "",
+        "RATELIMIT_STORAGE_URI": "memory://",
+        "API_DEFAULT_LIMIT": "120 per minute",
+        "API_HUECOS_LIMIT": "60 per minute",
+        "API_CODIGO_GESTION_LIMIT": "10 per minute",
+        "API_VERIFICACIONES_SOLICITAR_LIMIT": "5 per minute",
+        "API_VERIFICACIONES_CONFIRMAR_LIMIT": "10 per minute",
+        "API_CITAS_PUBLICA_LIMIT": "10 per minute",
+        "TRUSTED_PROXY_COUNT": "0",
+        "EMAIL_BACKEND": "memoria",
+        "EMAIL_VERIFICATION_HMAC_KEY": "clave-ficticia-de-prueba-sin-secreto-123456",
+        "FRONTEND_URL": "https://tu-frontend.example",
+        "DEBUG": False,
     }
 
 
@@ -112,6 +125,43 @@ def _dominio_cors_valido(dominio: str) -> bool:
     )
 
 
+def _validar_configuracion_correo(aplicacion: Flask) -> None:
+    backend = aplicacion.config["EMAIL_BACKEND"]
+    if backend not in {"desactivado", "consola", "memoria"}:
+        raise RuntimeError(
+            "EMAIL_BACKEND debe ser «desactivado», «consola» o «memoria»."
+        )
+    if backend == "desactivado":
+        return
+
+    clave = aplicacion.config["EMAIL_VERIFICATION_HMAC_KEY"]
+    if not isinstance(clave, str) or len(clave.encode("utf-8")) < 32:
+        raise RuntimeError(
+            "EMAIL_VERIFICATION_HMAC_KEY debe tener al menos 32 bytes."
+        )
+    if backend == "consola" and not aplicacion.debug:
+        raise RuntimeError("EMAIL_BACKEND=consola solo está permitido en desarrollo.")
+    if backend == "memoria" and not aplicacion.testing:
+        raise RuntimeError("EMAIL_BACKEND=memoria solo está permitido en pruebas.")
+
+    frontend = aplicacion.config["FRONTEND_URL"]
+    try:
+        partes = urlsplit(frontend)
+        partes.port
+    except (TypeError, ValueError) as error:
+        raise RuntimeError("FRONTEND_URL debe ser una URL válida.") from error
+    if (
+        partes.scheme not in {"http", "https"}
+        or not _dominio_cors_valido(partes.hostname or "")
+        or partes.username is not None
+        or partes.password is not None
+        or partes.path not in {"", "/"}
+        or partes.query
+        or partes.fragment
+    ):
+        raise RuntimeError("FRONTEND_URL debe ser el origen del frontend.")
+
+
 def create_app(pruebas: bool = False):
     aplicacion = Flask(__name__)
     load_dotenv(Path(__file__).resolve().parent.parent / ".env", override=False)
@@ -121,6 +171,7 @@ def create_app(pruebas: bool = False):
     aplicacion.config.from_object(Config)
     if pruebas:
         aplicacion.config.update(_configuracion_de_pruebas())
+    _validar_configuracion_correo(aplicacion)
 
     aplicacion.config["CORS_ALLOWED_ORIGINS"] = _origenes_cors(
         aplicacion.config["CORS_ALLOWED_ORIGINS"]

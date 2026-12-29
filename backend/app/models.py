@@ -7,6 +7,7 @@ from sqlalchemy import (
     Integer,
     String,
     Time,
+    UniqueConstraint,
     func,
     literal_column,
     text,
@@ -45,6 +46,39 @@ class Paciente(db.Model):
     )
 
     citas: Mapped[list["Cita"]] = relationship(back_populates="paciente")
+
+
+class VerificacionEmail(db.Model):
+    __tablename__ = "verificacion_email"
+    __table_args__ = (
+        UniqueConstraint("email", name="uq_verificacion_email_email"),
+        CheckConstraint(
+            "intentos_codigo BETWEEN 0 AND 5",
+            name="ck_verificacion_email_intentos",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    email: Mapped[str] = mapped_column(String(254), nullable=False)
+    codigo_hmac: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    codigo_expira_en: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    intentos_codigo: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    solicitado_en: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    hash_token_reserva: Mapped[str | None] = mapped_column(
+        String(64), nullable=True
+    )
+    token_expira_en: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    token_consumido_en: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
 
 
 class TipoSesion(db.Model):

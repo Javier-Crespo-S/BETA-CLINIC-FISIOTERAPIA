@@ -95,7 +95,7 @@ def _buscar_cita_por_codigo(codigo: str) -> Cita:
     return cita
 
 
-def _cita_publica(cita: Cita) -> CitaPublica:
+def cita_publica(cita: Cita) -> CitaPublica:
     inicio_local = cita.inicio.astimezone(_ZONA_MADRID)
     return CitaPublica(
         fecha=inicio_local.date(),
@@ -135,7 +135,12 @@ def _buscar_paciente_por_email(email: str) -> Paciente | None:
     )
 
 
-def obtener_o_crear_paciente(nombre: str, email: str, telefono: str) -> Paciente:
+def obtener_o_crear_paciente(
+    nombre: str,
+    email: str,
+    telefono: str,
+    confirmar: bool = True,
+) -> Paciente:
     if not all(isinstance(valor, str) for valor in (nombre, email, telefono)):
         raise DatosPacienteInvalidos("Completa los datos de contacto requeridos.")
 
@@ -163,6 +168,10 @@ def obtener_o_crear_paciente(nombre: str, email: str, telefono: str) -> Paciente
         email_verificado=False,
     )
     db.session.add(paciente)
+    if not confirmar:
+        db.session.flush()
+        return paciente
+
     try:
         db.session.commit()
     except IntegrityError as error:
@@ -183,6 +192,7 @@ def crear_cita(
     tipo_sesion: TipoSesion,
     inicio: datetime,
     ahora: datetime | None = None,
+    confirmar: bool = True,
 ) -> tuple[Cita, str]:
     if (
         not isinstance(paciente, Paciente)
@@ -266,7 +276,10 @@ def crear_cita(
     )
     db.session.add(cita)
     try:
-        db.session.commit()
+        if confirmar:
+            db.session.commit()
+        else:
+            db.session.flush()
     except IntegrityError as error:
         db.session.rollback()
         if _es_conflicto_de_solapamiento(error):
@@ -277,7 +290,7 @@ def crear_cita(
 
 
 def consultar_cita_por_codigo(codigo: str) -> CitaPublica:
-    return _cita_publica(_buscar_cita_por_codigo(codigo))
+    return cita_publica(_buscar_cita_por_codigo(codigo))
 
 
 def cancelar_cita_por_codigo(
@@ -303,4 +316,4 @@ def cancelar_cita_por_codigo(
         db.session.rollback()
         raise ErrorReserva("No se pudo completar la cancelación.") from error
 
-    return _cita_publica(cita)
+    return cita_publica(cita)

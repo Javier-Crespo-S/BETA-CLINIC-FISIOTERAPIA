@@ -15,12 +15,14 @@ from app.models import (
     Paciente,
     Profesional,
     TipoSesion,
+    VerificacionEmail,
 )
 
 
 _NOMBRE_TIPO_PRUEBA = "tipo inactivo ficticio"
 _MODELOS_LIMPIABLES = (
     Cita,
+    VerificacionEmail,
     Bloqueo,
     DisponibilidadSemanal,
     Paciente,

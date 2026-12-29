@@ -8,6 +8,7 @@ import pytest
 from sqlalchemy import func, select
 
 from app import _origenes_cors, create_app
+from app.config import Config
 from app.extensiones import db
 from app.models import (
     Cita,
@@ -565,7 +566,10 @@ def test_integrity_error_no_expone_valores_en_respuesta_ni_logs(caplog):
     assert filas_tras_rollback == 0
 
 
-def test_aplicacion_real_no_contiene_ruta_temporal_de_integrity_error():
+def test_aplicacion_real_no_contiene_ruta_temporal_de_integrity_error(
+    monkeypatch,
+):
+    monkeypatch.setattr(Config, "EMAIL_BACKEND", "desactivado")
     aplicacion_real = create_app()
 
     assert all(
