@@ -1,11 +1,12 @@
 import { useEffect } from "react";
+import Reserva from "../features/reserva/Reserva.jsx";
 
 function PaginaReservar() {
   useEffect(() => {
     document.title = "Reservar cita | BETA CLINIC";
   }, []);
 
-  return <h1>Reservar una cita</h1>;
+  return <Reserva />;
 }
 
 export default PaginaReservar;

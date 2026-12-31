@@ -12,7 +12,8 @@ const MENSAJES_POR_CODIGO = {
   reserva_no_disponible:
     "Ese hueco ya no está disponible. Actualiza la disponibilidad y elige otro.",
   cita_no_encontrada: "No se encontró una cita con ese código.",
-  cita_no_cancelable: "Esta cita ya no se puede cancelar.",
+  cita_no_cancelable:
+    "Esta cita ya no se puede cancelar online: solo es posible hasta 24 horas antes y mientras siga confirmada.",
   servicio_no_disponible:
     "La reserva online no está disponible ahora.",
   limite_peticiones:
@@ -90,7 +91,7 @@ function crearErrorDeTransporte(ruta, metodo, agotado) {
   );
 }
 
-async function solicitar(ruta, { metodo = "GET", datos } = {}) {
+async function solicitar(ruta, { metodo = "GET", datos, signal } = {}) {
   if (!URL_API) {
     throw new ErrorApi(
       "El servicio de reservas no está configurado.",
@@ -100,10 +101,17 @@ async function solicitar(ruta, { metodo = "GET", datos } = {}) {
   }
 
   const controlador = new AbortController();
-  const temporizador = setTimeout(
-    () => controlador.abort(),
-    TIEMPO_MAXIMO_MS,
-  );
+  let tiempoAgotado = false;
+  const cancelarPorUsuario = () => controlador.abort();
+  if (signal?.aborted) {
+    controlador.abort();
+  } else {
+    signal?.addEventListener("abort", cancelarPorUsuario, { once: true });
+  }
+  const temporizador = setTimeout(() => {
+    tiempoAgotado = true;
+    controlador.abort();
+  }, TIEMPO_MAXIMO_MS);
 
   try {
     const respuesta = await fetch(new URL(ruta, `${URL_API}/`), {
@@ -119,7 +127,24 @@ async function solicitar(ruta, { metodo = "GET", datos } = {}) {
       throw crearErrorApi(respuesta.status, resultado?.error?.codigo, ruta);
     }
     if (resultado === null) {
+      if (ruta === "/api/citas" && metodo === "POST") {
+        throw crearErrorReservaIndeterminada();
+      }
       throw crearErrorApi(respuesta.status, "respuesta_invalida", ruta);
+    }
+    if (
+      ruta === "/api/citas" &&
+      metodo === "POST" &&
+      ![
+        resultado.fecha,
+        resultado.hora,
+        resultado.tipo,
+        resultado.modalidad,
+        resultado.estado,
+        resultado.codigo_gestion,
+      ].every((campo) => typeof campo === "string" && campo.length > 0)
+    ) {
+      throw crearErrorReservaIndeterminada();
     }
 
     return resultado;
@@ -128,29 +153,33 @@ async function solicitar(ruta, { metodo = "GET", datos } = {}) {
       throw error;
     }
     if (error && typeof error === "object" && error.name === "AbortError") {
-      throw crearErrorDeTransporte(ruta, metodo, true);
+      if (signal?.aborted) {
+        throw error;
+      }
+      throw crearErrorDeTransporte(ruta, metodo, tiempoAgotado);
     }
     throw crearErrorDeTransporte(ruta, metodo, false);
   } finally {
     clearTimeout(temporizador);
+    signal?.removeEventListener("abort", cancelarPorUsuario);
   }
 }
 
-export function obtenerProfesionales() {
-  return solicitar("/api/profesionales");
+export function obtenerProfesionales({ signal } = {}) {
+  return solicitar("/api/profesionales", { signal });
 }
 
-export function obtenerTiposSesion() {
-  return solicitar("/api/tipos-sesion");
+export function obtenerTiposSesion({ signal } = {}) {
+  return solicitar("/api/tipos-sesion", { signal });
 }
 
-export function obtenerHuecos({ profesional_id, tipo_sesion_id, fecha }) {
+export function obtenerHuecos({ profesional_id, tipo_sesion_id, fecha, signal }) {
   const parametros = new URLSearchParams({
     profesional_id: String(profesional_id),
     tipo_sesion_id: String(tipo_sesion_id),
     fecha,
   });
-  return solicitar(`/api/huecos?${parametros}`);
+  return solicitar(`/api/huecos?${parametros}`, { signal });
 }
 
 export function solicitarVerificacion(email) {
@@ -171,10 +200,11 @@ export function reservarCita(datos) {
   return solicitar("/api/citas", { metodo: "POST", datos });
 }
 
-export function consultarCita(codigo_gestion) {
+export function consultarCita(codigo_gestion, { signal } = {}) {
   return solicitar("/api/citas/consulta", {
     metodo: "POST",
     datos: { codigo_gestion },
+    signal,
   });
 }
 
