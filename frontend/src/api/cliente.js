@@ -14,7 +14,7 @@ const MENSAJES_POR_CODIGO = {
   cita_no_encontrada: "No se encontró una cita con ese código.",
   cita_no_cancelable: "Esta cita ya no se puede cancelar.",
   servicio_no_disponible:
-    "La reserva online no está disponible ahora. Inténtalo más tarde.",
+    "La reserva online no está disponible ahora.",
   limite_peticiones:
     "Has realizado demasiadas solicitudes. Espera un poco e inténtalo de nuevo.",
   error_interno: "No se pudo completar la petición. Inténtalo más tarde.",
@@ -31,25 +31,63 @@ const MENSAJES_POR_ESTADO = {
 };
 
 export class ErrorApi extends Error {
-  constructor(mensaje, estado = 0, codigo = "error_red") {
+  constructor(mensaje, estadoHttp = 0, codigo = "error_red", estado = "error") {
     super(mensaje);
     this.name = "ErrorApi";
+    this.estadoHttp = estadoHttp;
     this.estado = estado;
     this.codigo = codigo;
   }
 }
 
-function crearErrorApi(estado, codigo) {
+function crearErrorApi(estadoHttp, codigo, ruta) {
+  const rutaBase = ruta.split("?")[0];
+  if (
+    rutaBase === "/api/huecos" &&
+    ["peticion_invalida", "parametros_invalidos"].includes(codigo)
+  ) {
+    codigo = "parametros_invalidos";
+  }
+
   const codigoReconocido =
     typeof codigo === "string" && Object.hasOwn(MENSAJES_POR_CODIGO, codigo)
       ? codigo
       : undefined;
   const mensaje =
     MENSAJES_POR_CODIGO[codigoReconocido] ??
-    MENSAJES_POR_ESTADO[estado] ??
+    MENSAJES_POR_ESTADO[estadoHttp] ??
     "No se pudo completar la petición. Inténtalo de nuevo más tarde.";
 
-  return new ErrorApi(mensaje, estado, codigoReconocido ?? "error_api");
+  return new ErrorApi(mensaje, estadoHttp, codigoReconocido ?? "error_api");
+}
+
+function crearErrorReservaIndeterminada() {
+  return new ErrorApi(
+    "No se pudo confirmar la reserva. Revisa tu email antes de volver a intentarlo.",
+    0,
+    "reserva_indeterminada",
+    "indeterminado",
+  );
+}
+
+function crearErrorDeTransporte(ruta, metodo, agotado) {
+  if (ruta === "/api/citas" && metodo === "POST") {
+    return crearErrorReservaIndeterminada();
+  }
+
+  if (agotado) {
+    return new ErrorApi(
+      "La petición tardó demasiado. Inténtalo de nuevo.",
+      0,
+      "tiempo_agotado",
+    );
+  }
+
+  return new ErrorApi(
+    "No se pudo conectar con el servicio de reservas. Inténtalo más tarde.",
+    0,
+    "error_red",
+  );
 }
 
 async function solicitar(ruta, { metodo = "GET", datos } = {}) {
@@ -78,10 +116,10 @@ async function solicitar(ruta, { metodo = "GET", datos } = {}) {
     const resultado = await respuesta.json().catch(() => null);
 
     if (!respuesta.ok) {
-      throw crearErrorApi(respuesta.status, resultado?.error?.codigo);
+      throw crearErrorApi(respuesta.status, resultado?.error?.codigo, ruta);
     }
     if (resultado === null) {
-      throw crearErrorApi(respuesta.status, "respuesta_invalida");
+      throw crearErrorApi(respuesta.status, "respuesta_invalida", ruta);
     }
 
     return resultado;
@@ -90,28 +128,20 @@ async function solicitar(ruta, { metodo = "GET", datos } = {}) {
       throw error;
     }
     if (error && typeof error === "object" && error.name === "AbortError") {
-      throw new ErrorApi(
-        "La petición tardó demasiado. Inténtalo de nuevo.",
-        0,
-        "tiempo_agotado",
-      );
+      throw crearErrorDeTransporte(ruta, metodo, true);
     }
-    throw new ErrorApi(
-      "No se pudo conectar con el servicio de reservas. Inténtalo más tarde.",
-      0,
-      "error_red",
-    );
+    throw crearErrorDeTransporte(ruta, metodo, false);
   } finally {
     clearTimeout(temporizador);
   }
 }
 
 export function obtenerProfesionales() {
-  return solicitar("/profesionales");
+  return solicitar("/api/profesionales");
 }
 
 export function obtenerTiposSesion() {
-  return solicitar("/tipos-sesion");
+  return solicitar("/api/tipos-sesion");
 }
 
 export function obtenerHuecos({ profesional_id, tipo_sesion_id, fecha }) {
@@ -120,36 +150,36 @@ export function obtenerHuecos({ profesional_id, tipo_sesion_id, fecha }) {
     tipo_sesion_id: String(tipo_sesion_id),
     fecha,
   });
-  return solicitar(`/huecos?${parametros}`);
+  return solicitar(`/api/huecos?${parametros}`);
 }
 
 export function solicitarVerificacion(email) {
-  return solicitar("/verificaciones", {
+  return solicitar("/api/verificaciones", {
     metodo: "POST",
     datos: { email },
   });
 }
 
 export function confirmarVerificacion(email, codigo) {
-  return solicitar("/verificaciones/confirmar", {
+  return solicitar("/api/verificaciones/confirmar", {
     metodo: "POST",
     datos: { email, codigo },
   });
 }
 
 export function reservarCita(datos) {
-  return solicitar("/citas", { metodo: "POST", datos });
+  return solicitar("/api/citas", { metodo: "POST", datos });
 }
 
 export function consultarCita(codigo_gestion) {
-  return solicitar("/citas/consulta", {
+  return solicitar("/api/citas/consulta", {
     metodo: "POST",
     datos: { codigo_gestion },
   });
 }
 
 export function cancelarCita(codigo_gestion) {
-  return solicitar("/citas/cancelacion", {
+  return solicitar("/api/citas/cancelacion", {
     metodo: "POST",
     datos: { codigo_gestion },
   });

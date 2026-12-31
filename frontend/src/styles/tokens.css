@@ -1,0 +1,18 @@
+:root {
+  --color-fondo: #f5f8f6;
+  --color-superficie: #ffffff;
+  --color-texto: #183b35;
+  --color-texto-secundario: #52635f;
+  --color-acento: #087f72;
+  --color-borde: #d3dfdc;
+  --color-foco: #bd5b28;
+  --espacio-1: 0.25rem;
+  --espacio-2: 0.5rem;
+  --espacio-3: 0.75rem;
+  --espacio-4: 1rem;
+  --espacio-6: 1.5rem;
+  --espacio-8: 2rem;
+  --espacio-12: 3rem;
+  --fuente-cuerpo: "Aptos", "Segoe UI", sans-serif;
+  --fuente-titulos: Georgia, "Times New Roman", serif;
+}
